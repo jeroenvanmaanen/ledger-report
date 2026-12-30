@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ReportError::*;
 
-use crate::CompoundType::NonTrivial;
+use crate::CompoundType::{NonTrivial, Trivial};
 
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
@@ -99,6 +99,46 @@ enum CompoundType {
 struct CompoundData {
     compound_type: CompoundType,
     amounts: HashMap<String, i32>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Compound {
+    balance: HashMap<String, i32>,
+    balance_matches_intention: bool,
+    id: String,
+    intended_jar: Option<String>,
+    key: Option<String>,
+    members: HashMap<String, CompoundMember>,
+}
+
+#[derive(Serialize, Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+struct CompoundMember {
+    amount_cents: i32,
+    contra_jar: String,
+    id: String,
+    jar: String,
+    key: String,
+}
+
+impl From<&Compound> for CompoundData {
+    fn from(value: &Compound) -> Self {
+        let compound_type = if value.members.len() > 1 {
+            Trivial
+        } else {
+            NonTrivial
+        };
+        let mut compound_data = CompoundData {
+            compound_type,
+            amounts: HashMap::new(),
+        };
+        for member in value.members.values() {
+            let amount = member.amount_cents;
+            update_amount(&value.id, &mut compound_data, &member.jar, amount);
+        }
+        compound_data
+    }
 }
 
 pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError> {
@@ -202,12 +242,14 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
             };
             if incomplete {
                 warn!("Possibly incomplete: {}: {}", entry.key, compound_id);
+                let compound = get_compound(api_root, compound_id)?;
+                compound_map.insert(compound_id.to_owned(), (&compound).into());
             }
-        }
+        };
         if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c))
             && compound_data.compound_type == NonTrivial
         {
-            info!("{} ({color}) [", entry.key);
+            info!("{:14} ({color:5}) [", entry.key);
             for (jar, data) in &compound_data.amounts {
                 if *data != 0 {
                     info!(
@@ -224,7 +266,7 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
                 ("->", -entry.amount_cents)
             };
             info!(
-                "{} ({color}) {} {} {} {} {}",
+                "{:14} ({color:5}) {} {} {} {} {}",
                 entry.key, entry.jar, arrow, amount, arrow, entry.contra_jar
             );
         }
@@ -293,6 +335,26 @@ fn update_amount(compound_id: &str, compound_data: &mut CompoundData, jar: &str,
         compound_data.amounts.insert(jar.to_string(), amount);
         debug!("Inserted: {}[{}] -> {}", compound_id, jar, amount);
     }
+}
+
+fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportError> {
+    let mut url = api_root.to_string();
+    url.push_str("compound/");
+    url.push_str(compound_id);
+    debug!("Compound URL: [{url}]");
+    let response = reqwest_b::get(url)
+        .map_err(|source| e!(HttpError { source }))?
+        .text()
+        .map_err(|source| e!(HttpError { source }))?;
+    let compound: Compound =
+        match serde_json::from_str(&response).map_err(|source| e!(JsonError { source })) {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("Could not parse JSON: [{}]", &response);
+                return Err(e);
+            }
+        };
+    Ok(compound)
 }
 
 #[stack_error(derive, add_meta, std_sources)]
