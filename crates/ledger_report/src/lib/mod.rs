@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ReportError::*;
 
-use crate::CompoundType::{NonTrivial, Trivial};
+use crate::CompoundType::{Complex, Simple, Trivial};
 
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
@@ -92,7 +92,8 @@ impl Display for Entry {
 enum CompoundType {
     #[default]
     Trivial,
-    NonTrivial,
+    Simple,
+    Complex,
 }
 
 #[derive(Default)]
@@ -124,19 +125,14 @@ struct CompoundMember {
 
 impl From<&Compound> for CompoundData {
     fn from(value: &Compound) -> Self {
-        let compound_type = if value.members.len() > 1 {
-            Trivial
-        } else {
-            NonTrivial
-        };
         let mut compound_data = CompoundData {
-            compound_type,
+            compound_type: Trivial,
             amounts: HashMap::new(),
         };
-        for member in value.members.values() {
-            let amount = member.amount_cents;
-            update_amount(&value.id, &mut compound_data, &member.jar, amount);
+        for (jar, amount) in &value.balance {
+            update_amount(&value.id, &mut compound_data, jar, *amount);
         }
+        update_type(&value.id, &mut compound_data);
         compound_data
     }
 }
@@ -179,9 +175,9 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
         if let Some(c_id) = &entry.compound_id {
             debug!("Update: {}: {}", entry.key, c_id);
             if let Some(mut data) = compound_map.get_mut(c_id) {
-                data.compound_type = NonTrivial;
                 update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
                 update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
+                update_type(c_id, &mut data);
             } else {
                 let mut data = CompoundData::default();
                 update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
@@ -246,25 +242,33 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
                 compound_map.insert(compound_id.to_owned(), (&compound).into());
             }
         };
-        if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c))
-            && compound_data.compound_type == NonTrivial
-        {
-            info!("{:14} ({color:5}) [", entry.key);
-            for (jar, data) in &compound_data.amounts {
-                if *data != 0 {
-                    info!(
-                        "  {jar}: {data} ({})",
-                        entry.compound_id.as_deref().unwrap_or("?")
-                    );
+        if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c)) {
+            let c_id = entry.compound_id.as_deref().unwrap_or_default();
+            if compound_data.compound_type == Complex {
+                info!(
+                    "{:14} ({color:5}) ({:?} {}) [",
+                    entry.key, compound_data.compound_type, c_id
+                );
+                for (jar, data) in &compound_data.amounts {
+                    if *data != 0 {
+                        info!("  {jar}: {data} ({})", c_id);
+                    }
+                }
+                info!("]");
+            } else {
+                for (jar, data) in &compound_data.amounts {
+                    if *data != 0 && jar != "*" {
+                        let (arrow, amount) = as_arrow(entry.amount_cents);
+                        info!(
+                            "{:14} ({color:5}) {} {} {} {} * (Simple {})",
+                            entry.key, jar, arrow, amount, arrow, c_id
+                        );
+                        break;
+                    }
                 }
             }
-            info!("]");
         } else {
-            let (arrow, amount) = if entry.amount_cents > 0 {
-                ("<-", entry.amount_cents)
-            } else {
-                ("->", -entry.amount_cents)
-            };
+            let (arrow, amount) = as_arrow(entry.amount_cents);
             info!(
                 "{:14} ({color:5}) {} {} {} {} {}",
                 entry.key, entry.jar, arrow, amount, arrow, entry.contra_jar
@@ -272,6 +276,14 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
         }
     }
     Ok(())
+}
+
+fn as_arrow(amount: i32) -> (&'static str, u32) {
+    if amount > 0 {
+        ("<-", amount as u32)
+    } else {
+        ("->", -amount as u32)
+    }
 }
 
 fn init_accounts(api_root: &str) -> Result<(), ReportError> {
@@ -335,6 +347,22 @@ fn update_amount(compound_id: &str, compound_data: &mut CompoundData, jar: &str,
         compound_data.amounts.insert(jar.to_string(), amount);
         debug!("Inserted: {}[{}] -> {}", compound_id, jar, amount);
     }
+}
+
+fn update_type(compound_id: &str, compound_data: &mut CompoundData) {
+    let mut jar_count = 0;
+    for (jar, amount) in &compound_data.amounts {
+        if jar != "*" && *amount != 0 {
+            jar_count += 1;
+        }
+    }
+    if compound_data.amounts.len() >= 2 {
+        compound_data.compound_type = if jar_count > 1 { Complex } else { Simple };
+    } else {
+        compound_data.compound_type = Trivial;
+    }
+    let c_type = &compound_data.compound_type;
+    debug!("Compound type: {} -> {:?}", compound_id, c_type);
 }
 
 fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportError> {
