@@ -1,11 +1,36 @@
-use log::{debug, info};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Display,
+    sync::{LazyLock, RwLock},
+};
+
+use log::{debug, info, trace, warn};
 use n0_error::{AnyError, e, stack_error};
 use reqwest::blocking as reqwest_b;
 use serde::{Deserialize, Serialize};
 
+use ReportError::*;
+
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
-use ReportError::*;
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+struct Account {
+    account: String,
+    bank: String,
+    depth: usize,
+    key: String,
+    label: String,
+}
+
+static ACCOUNTS: RwLock<LazyLock<HashMap<String, Account>>> =
+    RwLock::new(LazyLock::new(|| HashMap::new()));
+
+impl Display for Account {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_fmt(format_args!("[Account: {}: {}]", self.key, self.label))
+    }
+}
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -31,14 +56,107 @@ struct Entry {
     remarks: String,
 }
 
+impl Entry {
+    fn is_green(&self) -> bool {
+        self.compound_id.is_none() || self.balance_matches_intention || self.intended_jar == "*"
+    }
+
+    fn summarize(&self) -> String {
+        format!(
+            "[Entry: {} {} {} {} {} {}]",
+            self.key, self.debit_credit, self.amount, self.jar, self.intended_jar, self.remarks
+        )
+    }
+
+    fn is_hidden(&self) -> bool {
+        if let (Some(_), Some(_)) = (
+            account_depth(&self.account),
+            account_depth(&self.contra_account),
+        ) {
+            self.amount_cents >= 0
+        } else {
+            false
+        }
+    }
+}
+
+impl Display for Entry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.summarize())
+    }
+}
+
 pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError> {
     let api_root = api_root.unwrap_or(DEFAULT_API_ROOT);
     info!("Generate report: [{date_prefix}]: [{api_root}]");
 
-    for entry in get_entries(api_root, date_prefix)? {
-        info!("Entry: {entry:?}");
+    init_accounts(api_root)?;
+
+    let entries = get_entries(api_root, date_prefix)?;
+    let mut entry_map = HashMap::new();
+    let mut compound_entries = HashMap::<String, Vec<String>>::new();
+    let mut first_in_compound = HashSet::new();
+    for entry in &entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        debug!("{entry}");
+        let entry_id = &entry.id;
+        entry_map.insert(entry_id.clone(), entry);
+        if let Some(compound_id) = &entry.compound_id {
+            if let Some(value) = compound_entries.get_mut(compound_id) {
+                trace!("Add to compound: {compound_id}: {entry_id}");
+                value.push(entry_id.clone());
+            } else {
+                trace!("First for compound: {compound_id}: {entry_id}");
+                first_in_compound.insert(entry_id.clone());
+                compound_entries.insert(compound_id.clone(), vec![entry_id.clone()]);
+            }
+        }
+    }
+    for entry in &entries {
+        if entry.is_green() {
+            continue;
+        }
+        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
+            continue;
+        }
+        if let Some(compound_id) = &entry.compound_id {
+            if let Some(list) = compound_entries.get(compound_id) {
+                warn!("Not correctly mapped to jar*: [");
+                for part in list {
+                    if let Some(entry) = &entry_map.get(part) {
+                        warn!("  {entry}");
+                    }
+                }
+                warn!("]");
+                continue;
+            }
+        }
+        warn!("Not correctly mapped to jar: [");
+        warn!("  {entry}");
+        warn!("]");
     }
 
+    Ok(())
+}
+
+fn init_accounts(api_root: &str) -> Result<(), ReportError> {
+    let mut url = api_root.to_string();
+    url.push_str("accounts");
+    debug!("Accounts URL: [{url}]");
+    let response = reqwest_b::get(url).map_err(|source| e!(HttpError { source }))?;
+    let accounts: Vec<Account> =
+        serde_json::from_reader(response).map_err(|source| e!(JsonError { source }))?;
+    let mut account_map = ACCOUNTS.write().map_err(|e| {
+        e!(RuntimeError {
+            message: format!("{e:?}")
+        })
+    })?;
+    for account in &accounts {
+        debug!("{account}");
+        account_map.insert(account.account.clone(), account.clone());
+    }
     Ok(())
 }
 
@@ -46,7 +164,7 @@ fn get_entries(api_root: &str, date_prefix: &str) -> Result<Vec<Entry>, ReportEr
     let mut url = api_root.to_string();
     url.push_str("entries/date-prefix?datePrefix=");
     url.push_str(date_prefix);
-    debug!("URL: [{url}]");
+    debug!("EntriesURL: [{url}]");
     let client = reqwest_b::Client::new();
     let response = client
         .post(url)
@@ -57,8 +175,17 @@ fn get_entries(api_root: &str, date_prefix: &str) -> Result<Vec<Entry>, ReportEr
     Ok(entries)
 }
 
+fn account_depth(account_number: &str) -> Option<usize> {
+    if let Ok(account) = ACCOUNTS.read() {
+        account.get(account_number).map(|a| a.depth)
+    } else {
+        None
+    }
+}
+
 #[stack_error(derive, add_meta, std_sources)]
 enum ReportError {
+    RuntimeError { message: String },
     HttpError { source: reqwest::Error },
     JsonError { source: serde_json::Error },
 }
