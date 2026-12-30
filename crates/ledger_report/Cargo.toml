@@ -20,3 +20,6 @@ clap = { workspace = true, features = ["derive"], optional = true }
 env_logger.workspace = true
 log.workspace = true
 n0-error.workspace = true
+reqwest = { workspace = true, features = ["blocking"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
