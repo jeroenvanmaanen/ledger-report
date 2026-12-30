@@ -1,0 +1,22 @@
+[package]
+name = "ledger_report"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "ledger_report"
+path = "src/lib/mod.rs"
+
+[[bin]]
+name = "ledger-report"
+path = "src/bin/main.rs"
+required-features = ["build-binary"]
+
+[features]
+build-binary = ["clap"]
+
+[dependencies]
+clap = { workspace = true, features = ["derive"], optional = true }
+env_logger.workspace = true
+log.workspace = true
+n0-error.workspace = true
