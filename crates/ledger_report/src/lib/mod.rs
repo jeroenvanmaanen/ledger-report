@@ -11,6 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use ReportError::*;
 
+use crate::CompoundType::NonTrivial;
+
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -86,6 +88,19 @@ impl Display for Entry {
     }
 }
 
+#[derive(Default, PartialEq, Debug)]
+enum CompoundType {
+    #[default]
+    Trivial,
+    NonTrivial,
+}
+
+#[derive(Default)]
+struct CompoundData {
+    compound_type: CompoundType,
+    amounts: HashMap<String, i32>,
+}
+
 pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError> {
     let api_root = api_root.unwrap_or(DEFAULT_API_ROOT);
     info!("Generate report: [{date_prefix}]: [{api_root}]");
@@ -93,6 +108,7 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
     init_accounts(api_root)?;
 
     let entries = get_entries(api_root, date_prefix)?;
+
     let mut entry_map = HashMap::new();
     let mut compound_entries = HashMap::<String, Vec<String>>::new();
     let mut first_in_compound = HashSet::new();
@@ -114,7 +130,25 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
             }
         }
     }
+
+    let mut compound_map = HashMap::<String, CompoundData>::new();
     for entry in &entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        if let Some(c_id) = &entry.compound_id {
+            debug!("Update: {}: {}", entry.key, c_id);
+            if let Some(mut data) = compound_map.get_mut(c_id) {
+                data.compound_type = NonTrivial;
+                update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
+                update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
+            } else {
+                let mut data = CompoundData::default();
+                update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
+                update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
+                compound_map.insert(c_id.clone(), data);
+            }
+        }
         if entry.is_green() {
             continue;
         }
@@ -138,6 +172,63 @@ pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError>
         warn!("]");
     }
 
+    for entry in &entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        let color = if entry.is_green() { "green" } else { "red" };
+        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
+            continue;
+        }
+        if let Some(compound_id) = &entry.compound_id {
+            let incomplete = if let Some(compound_data) = compound_map.get(compound_id) {
+                let acc_jar = account_jar(&entry.account).unwrap_or("".to_owned());
+                let c_type = &compound_data.compound_type;
+                if *c_type == CompoundType::Trivial {
+                    debug!("{}: {}: {:?}", entry.key, compound_id, c_type,);
+                    entry.jar != acc_jar
+                } else {
+                    let jar_count = compound_data
+                        .amounts
+                        .iter()
+                        .filter(|(k, v)| *k != "*" && **v != 0)
+                        .count();
+                    debug!("{}: {}: {}", entry.key, compound_id, jar_count,);
+                    jar_count != 1
+                }
+            } else {
+                debug!("{}: {}", entry.key, compound_id);
+                true
+            };
+            if incomplete {
+                warn!("Possibly incomplete: {}: {}", entry.key, compound_id);
+            }
+        }
+        if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c))
+            && compound_data.compound_type == NonTrivial
+        {
+            info!("{} ({color}) [", entry.key);
+            for (jar, data) in &compound_data.amounts {
+                if *data != 0 {
+                    info!(
+                        "  {jar}: {data} ({})",
+                        entry.compound_id.as_deref().unwrap_or("?")
+                    );
+                }
+            }
+            info!("]");
+        } else {
+            let (arrow, amount) = if entry.amount_cents > 0 {
+                ("<-", entry.amount_cents)
+            } else {
+                ("->", -entry.amount_cents)
+            };
+            info!(
+                "{} ({color}) {} {} {} {} {}",
+                entry.key, entry.jar, arrow, amount, arrow, entry.contra_jar
+            );
+        }
+    }
     Ok(())
 }
 
@@ -180,6 +271,27 @@ fn account_depth(account_number: &str) -> Option<usize> {
         account.get(account_number).map(|a| a.depth)
     } else {
         None
+    }
+}
+
+fn account_jar(account_number: &str) -> Option<String> {
+    if let Ok(account) = ACCOUNTS.read() {
+        account.get(account_number).map(|a| a.key.clone())
+    } else {
+        None
+    }
+}
+
+fn update_amount(compound_id: &str, compound_data: &mut CompoundData, jar: &str, amount: i32) {
+    if let Some(data) = compound_data.amounts.get_mut(jar) {
+        *data += amount;
+        debug!(
+            "Updated: {}[{}] += {} -> {}",
+            compound_id, jar, amount, data
+        );
+    } else {
+        compound_data.amounts.insert(jar.to_string(), amount);
+        debug!("Inserted: {}[{}] -> {}", compound_id, jar, amount);
     }
 }
 
