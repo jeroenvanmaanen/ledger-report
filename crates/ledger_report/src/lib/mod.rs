@@ -34,7 +34,7 @@ impl Display for Account {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 struct Entry {
     account: String,
@@ -137,153 +137,40 @@ impl From<&Compound> for CompoundData {
     }
 }
 
-pub fn report(api_root: Option<&str>, date_prefix: &str) -> Result<(), AnyError> {
+pub struct LedgerData {
+    raw_entries: Vec<Entry>,
+    entry_map: HashMap<String, Entry>,
+    compound_entries: HashMap<String, Vec<String>>,
+    first_in_compound: HashSet<String>,
+    compound_map: HashMap<String, CompoundData>,
+}
+
+impl LedgerData {
+    fn new(raw_entries: Vec<Entry>) -> Self {
+        LedgerData {
+            raw_entries,
+            entry_map: HashMap::new(),
+            compound_entries: HashMap::new(),
+            first_in_compound: HashSet::new(),
+            compound_map: HashMap::new(),
+        }
+    }
+}
+
+pub fn prepare_data(api_root: Option<&str>, date_prefix: &str) -> Result<LedgerData, AnyError> {
     let api_root = api_root.unwrap_or(DEFAULT_API_ROOT);
     info!("Generate report: [{date_prefix}]: [{api_root}]");
 
     init_accounts(api_root)?;
 
-    let entries = get_entries(api_root, date_prefix)?;
+    let raw_entries = get_entries(api_root, date_prefix)?;
+    let mut ledger_data = LedgerData::new(raw_entries);
 
-    let mut entry_map = HashMap::new();
-    let mut compound_entries = HashMap::<String, Vec<String>>::new();
-    let mut first_in_compound = HashSet::new();
-    for entry in &entries {
-        if entry.is_hidden() {
-            continue;
-        }
-        debug!("{entry}");
-        let entry_id = &entry.id;
-        entry_map.insert(entry_id.clone(), entry);
-        if let Some(compound_id) = &entry.compound_id {
-            if let Some(value) = compound_entries.get_mut(compound_id) {
-                trace!("Add to compound: {compound_id}: {entry_id}");
-                value.push(entry_id.clone());
-            } else {
-                trace!("First for compound: {compound_id}: {entry_id}");
-                first_in_compound.insert(entry_id.clone());
-                compound_entries.insert(compound_id.clone(), vec![entry_id.clone()]);
-            }
-        }
-    }
+    prepare_compound_entries(&mut ledger_data);
+    prepare_compound_map(&mut ledger_data);
+    fix_incomplete(&mut ledger_data, api_root)?;
 
-    let mut compound_map = HashMap::<String, CompoundData>::new();
-    for entry in &entries {
-        if entry.is_hidden() {
-            continue;
-        }
-        if let Some(c_id) = &entry.compound_id {
-            debug!("Update: {}: {}", entry.key, c_id);
-            if let Some(mut data) = compound_map.get_mut(c_id) {
-                update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
-                update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
-                update_type(c_id, &mut data);
-            } else {
-                let mut data = CompoundData::default();
-                update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
-                update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
-                compound_map.insert(c_id.clone(), data);
-            }
-        }
-        if entry.is_green() {
-            continue;
-        }
-        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
-            continue;
-        }
-        if let Some(compound_id) = &entry.compound_id {
-            if let Some(list) = compound_entries.get(compound_id) {
-                warn!("Not correctly mapped to jar*: [");
-                for part in list {
-                    if let Some(entry) = &entry_map.get(part) {
-                        warn!("  {entry}");
-                    }
-                }
-                warn!("]");
-                continue;
-            }
-        }
-        warn!("Not correctly mapped to jar: [");
-        warn!("  {entry}");
-        warn!("]");
-    }
-
-    for entry in &entries {
-        if entry.is_hidden() {
-            continue;
-        }
-        let color = if entry.is_green() { "green" } else { "red" };
-        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
-            continue;
-        }
-        if let Some(compound_id) = &entry.compound_id {
-            let incomplete = if let Some(compound_data) = compound_map.get(compound_id) {
-                let acc_jar = account_jar(&entry.account).unwrap_or("".to_owned());
-                let c_type = &compound_data.compound_type;
-                if *c_type == CompoundType::Trivial {
-                    debug!("{}: {}: {:?}", entry.key, compound_id, c_type,);
-                    entry.jar != acc_jar
-                } else {
-                    let jar_count = compound_data
-                        .amounts
-                        .iter()
-                        .filter(|(k, v)| *k != "*" && **v != 0)
-                        .count();
-                    debug!("{}: {}: {}", entry.key, compound_id, jar_count,);
-                    jar_count != 1
-                }
-            } else {
-                debug!("{}: {}", entry.key, compound_id);
-                true
-            };
-            if incomplete {
-                warn!("Possibly incomplete: {}: {}", entry.key, compound_id);
-                let compound = get_compound(api_root, compound_id)?;
-                compound_map.insert(compound_id.to_owned(), (&compound).into());
-            }
-        };
-        if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c)) {
-            let c_id = entry.compound_id.as_deref().unwrap_or_default();
-            if compound_data.compound_type == Complex {
-                info!(
-                    "{:14} ({color:5}) ({:?} {}) [",
-                    entry.key, compound_data.compound_type, c_id
-                );
-                for (jar, data) in &compound_data.amounts {
-                    if *data != 0 {
-                        info!("  {jar}: {data} ({})", c_id);
-                    }
-                }
-                info!("]");
-            } else {
-                for (jar, data) in &compound_data.amounts {
-                    if *data != 0 && jar != "*" {
-                        let (arrow, amount) = as_arrow(entry.amount_cents);
-                        info!(
-                            "{:14} ({color:5}) {} {} {} {} * (Simple {})",
-                            entry.key, jar, arrow, amount, arrow, c_id
-                        );
-                        break;
-                    }
-                }
-            }
-        } else {
-            let (arrow, amount) = as_arrow(entry.amount_cents);
-            info!(
-                "{:14} ({color:5}) {} {} {} {} {}",
-                entry.key, entry.jar, arrow, amount, arrow, entry.contra_jar
-            );
-        }
-    }
-    Ok(())
-}
-
-fn as_arrow(amount: i32) -> (&'static str, u32) {
-    if amount > 0 {
-        ("<-", amount as u32)
-    } else {
-        ("->", -amount as u32)
-    }
+    Ok(ledger_data)
 }
 
 fn init_accounts(api_root: &str) -> Result<(), ReportError> {
@@ -336,6 +223,56 @@ fn account_jar(account_number: &str) -> Option<String> {
     }
 }
 
+fn prepare_compound_entries(ledger_data: &mut LedgerData) {
+    let entry_map = &mut ledger_data.entry_map;
+    let compound_entries = &mut ledger_data.compound_entries;
+    let first_in_compound = &mut ledger_data.first_in_compound;
+    for entry in &ledger_data.raw_entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        debug!("{entry}");
+        let entry_id = &entry.id;
+        entry_map.insert(entry_id.clone(), entry.clone());
+        if let Some(compound_id) = &entry.compound_id {
+            if let Some(value) = compound_entries.get_mut(compound_id) {
+                trace!("Add to compound: {compound_id}: {entry_id}");
+                value.push(entry_id.clone());
+            } else {
+                trace!("First for compound: {compound_id}: {entry_id}");
+                first_in_compound.insert(entry_id.clone());
+                compound_entries.insert(compound_id.clone(), vec![entry_id.clone()]);
+            }
+        }
+    }
+}
+
+fn prepare_compound_map(ledger_data: &mut LedgerData) {
+    for entry in &ledger_data.raw_entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        update_amounts(entry, &mut ledger_data.compound_map);
+        warn_incorrect(entry, ledger_data);
+    }
+}
+
+fn update_amounts(entry: &Entry, compound_map: &mut HashMap<String, CompoundData>) {
+    if let Some(c_id) = &entry.compound_id {
+        debug!("Update: {}: {}", entry.key, c_id);
+        if let Some(mut data) = compound_map.get_mut(c_id) {
+            update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
+            update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
+            update_type(c_id, &mut data);
+        } else {
+            let mut data = CompoundData::default();
+            update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
+            update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
+            compound_map.insert(c_id.clone(), data);
+        }
+    }
+}
+
 fn update_amount(compound_id: &str, compound_data: &mut CompoundData, jar: &str, amount: i32) {
     if let Some(data) = compound_data.amounts.get_mut(jar) {
         *data += amount;
@@ -365,6 +302,74 @@ fn update_type(compound_id: &str, compound_data: &mut CompoundData) {
     debug!("Compound type: {} -> {:?}", compound_id, c_type);
 }
 
+fn warn_incorrect(entry: &Entry, ledger_data: &LedgerData) {
+    if entry.is_green() {
+        return;
+    }
+    let first_in_compound = &ledger_data.first_in_compound;
+    if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
+        // Warn only once for each compound
+        return;
+    }
+    let compound_entries = &ledger_data.compound_entries;
+    let entry_map = &ledger_data.entry_map;
+    if let Some(compound_id) = &entry.compound_id {
+        if let Some(list) = compound_entries.get(compound_id) {
+            warn!("Not correctly mapped to jar*: [");
+            for part in list {
+                if let Some(entry) = &entry_map.get(part) {
+                    warn!("  {entry}");
+                }
+            }
+            warn!("]");
+            return;
+        }
+    }
+    warn!("Not correctly mapped to jar: [");
+    warn!("  {entry}");
+    warn!("]");
+}
+
+fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), ReportError> {
+    let compound_map = &mut ledger_data.compound_map;
+    let first_in_compound = &ledger_data.first_in_compound;
+    for entry in &ledger_data.raw_entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
+            continue;
+        }
+        if let Some(compound_id) = &entry.compound_id {
+            let incomplete = if let Some(compound_data) = compound_map.get(compound_id) {
+                let acc_jar = account_jar(&entry.account).unwrap_or("".to_owned());
+                let c_type = &compound_data.compound_type;
+                if *c_type == CompoundType::Trivial {
+                    debug!("{}: {}: {:?}", entry.key, compound_id, c_type,);
+                    entry.jar != acc_jar
+                } else {
+                    let jar_count = compound_data
+                        .amounts
+                        .iter()
+                        .filter(|(k, v)| *k != "*" && **v != 0)
+                        .count();
+                    debug!("{}: {}: {}", entry.key, compound_id, jar_count,);
+                    jar_count != 1
+                }
+            } else {
+                debug!("{}: {}", entry.key, compound_id);
+                true
+            };
+            if incomplete {
+                warn!("Possibly incomplete: {}: {}", entry.key, compound_id);
+                let compound = get_compound(api_root, compound_id)?;
+                compound_map.insert(compound_id.to_owned(), (&compound).into());
+            }
+        };
+    }
+    Ok(())
+}
+
 fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportError> {
     let mut url = api_root.to_string();
     url.push_str("compound/");
@@ -383,6 +388,69 @@ fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportErr
             }
         };
     Ok(compound)
+}
+
+pub fn report(ledger_data: &LedgerData) {
+    let compound_map = &ledger_data.compound_map;
+    let first_in_compound = &ledger_data.first_in_compound;
+    for entry in &ledger_data.raw_entries {
+        if entry.is_hidden() {
+            continue;
+        }
+        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
+            continue;
+        }
+        if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c)) {
+            show_compound(entry, compound_data);
+        } else {
+            show_entry(entry);
+        }
+    }
+}
+
+fn show_compound(entry: &Entry, compound_data: &CompoundData) {
+    let color = if entry.is_green() { "green" } else { "red" };
+    let c_id = entry.compound_id.as_deref().unwrap_or_default();
+    if compound_data.compound_type == Complex {
+        info!(
+            "{:14} ({color:5}) ({:?} {}) [",
+            entry.key, compound_data.compound_type, c_id
+        );
+        for (jar, data) in &compound_data.amounts {
+            if *data != 0 {
+                info!("  {jar}: {data} ({})", c_id);
+            }
+        }
+        info!("]");
+    } else {
+        for (jar, data) in &compound_data.amounts {
+            if *data != 0 && jar != "*" {
+                let (arrow, amount) = as_arrow(entry.amount_cents);
+                info!(
+                    "{:14} ({color:5}) {} {} {} {} * (Simple {})",
+                    entry.key, jar, arrow, amount, arrow, c_id
+                );
+                break;
+            }
+        }
+    }
+}
+
+fn show_entry(entry: &Entry) {
+    let color = if entry.is_green() { "green" } else { "red" };
+    let (arrow, amount) = as_arrow(entry.amount_cents);
+    info!(
+        "{:14} ({color:5}) {} {} {} {} {}",
+        entry.key, entry.jar, arrow, amount, arrow, entry.contra_jar
+    );
+}
+
+fn as_arrow(amount: i32) -> (&'static str, u32) {
+    if amount > 0 {
+        ("<-", amount as u32)
+    } else {
+        ("->", -amount as u32)
+    }
 }
 
 #[stack_error(derive, add_meta, std_sources)]

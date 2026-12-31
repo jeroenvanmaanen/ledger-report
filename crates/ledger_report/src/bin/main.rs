@@ -1,7 +1,7 @@
 use std::env;
 
 use clap::Parser;
-use ledger_report::report;
+use ledger_report::{prepare_data, report};
 use log::info;
 use n0_error::AnyError;
 
@@ -37,7 +37,10 @@ fn try_main() -> Result<(), AnyError> {
             api_root,
             date_prefix,
             ..
-        } => report(api_root.as_deref(), &date_prefix)?,
+        } => {
+            let ledger_data = prepare_data(api_root.as_deref(), &date_prefix)?;
+            report(&ledger_data);
+        }
     }
     Ok(())
 }
