@@ -12,9 +12,15 @@ use crate::Command::Report;
 enum Command {
     /// Generate a report for the given date prefix
     Report {
+        /// The root URL for the Ledger API
         #[arg(short, long)]
         api_root: Option<String>,
 
+        /// Report for one Jar only
+        #[arg(short, long)]
+        jar: Option<String>,
+
+        /// YYYY or YYYY-MM
         date_prefix: String,
     },
 }
@@ -36,10 +42,11 @@ fn try_main() -> Result<(), AnyError> {
         Report {
             api_root,
             date_prefix,
+            jar,
             ..
         } => {
             let ledger_data = prepare_data(api_root.as_deref(), &date_prefix)?;
-            report(&ledger_data);
+            report(&ledger_data, jar.as_deref());
         }
     }
     Ok(())

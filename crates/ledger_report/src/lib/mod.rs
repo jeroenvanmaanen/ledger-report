@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use ReportError::*;
 
-use crate::CompoundType::{Complex, Simple, Trivial};
+use crate::CompoundType::{Nontrivial, Trivial};
 
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
@@ -92,8 +92,7 @@ impl Display for Entry {
 enum CompoundType {
     #[default]
     Trivial,
-    Simple,
-    Complex,
+    Nontrivial,
 }
 
 #[derive(Default)]
@@ -132,7 +131,9 @@ impl From<&Compound> for CompoundData {
         for (jar, amount) in &value.balance {
             update_amount(&value.id, &mut compound_data, jar, *amount);
         }
-        update_type(&value.id, &mut compound_data);
+        if value.members.len() > 1 {
+            compound_data.compound_type = Nontrivial;
+        }
         compound_data
     }
 }
@@ -263,7 +264,7 @@ fn update_amounts(entry: &Entry, compound_map: &mut HashMap<String, CompoundData
         if let Some(mut data) = compound_map.get_mut(c_id) {
             update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
             update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
-            update_type(c_id, &mut data);
+            data.compound_type = Nontrivial;
         } else {
             let mut data = CompoundData::default();
             update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
@@ -284,22 +285,6 @@ fn update_amount(compound_id: &str, compound_data: &mut CompoundData, jar: &str,
         compound_data.amounts.insert(jar.to_string(), amount);
         debug!("Inserted: {}[{}] -> {}", compound_id, jar, amount);
     }
-}
-
-fn update_type(compound_id: &str, compound_data: &mut CompoundData) {
-    let mut jar_count = 0;
-    for (jar, amount) in &compound_data.amounts {
-        if jar != "*" && *amount != 0 {
-            jar_count += 1;
-        }
-    }
-    if compound_data.amounts.len() >= 2 {
-        compound_data.compound_type = if jar_count > 1 { Complex } else { Simple };
-    } else {
-        compound_data.compound_type = Trivial;
-    }
-    let c_type = &compound_data.compound_type;
-    debug!("Compound type: {} -> {:?}", compound_id, c_type);
 }
 
 fn warn_incorrect(entry: &Entry, ledger_data: &LedgerData) {
@@ -348,11 +333,7 @@ fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), Re
                     debug!("{}: {}: {:?}", entry.key, compound_id, c_type,);
                     entry.jar != acc_jar
                 } else {
-                    let jar_count = compound_data
-                        .amounts
-                        .iter()
-                        .filter(|(k, v)| *k != "*" && **v != 0)
-                        .count();
+                    let jar_count = jar_count(compound_data);
                     debug!("{}: {}: {}", entry.key, compound_id, jar_count,);
                     jar_count != 1
                 }
@@ -390,7 +371,7 @@ fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportErr
     Ok(compound)
 }
 
-pub fn report(ledger_data: &LedgerData) {
+pub fn report(ledger_data: &LedgerData, jar: Option<&str>) {
     let compound_map = &ledger_data.compound_map;
     let first_in_compound = &ledger_data.first_in_compound;
     for entry in &ledger_data.raw_entries {
@@ -401,37 +382,62 @@ pub fn report(ledger_data: &LedgerData) {
             continue;
         }
         if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c)) {
-            show_compound(entry, compound_data);
+            if let Some(j) = jar
+                && !compound_data.amounts.contains_key(j)
+            {
+                continue;
+            }
+            if jar_count(compound_data) > 1 {
+                show_complex_compound(entry, compound_data);
+            } else {
+                show_simple_compound(entry, compound_data);
+            }
         } else {
+            if let Some(j) = jar
+                && entry.jar != j
+                && entry.contra_jar != j
+            {
+                continue;
+            }
             show_entry(entry);
         }
     }
 }
 
-fn show_compound(entry: &Entry, compound_data: &CompoundData) {
+fn jar_count(compound_data: &CompoundData) -> usize {
+    compound_data
+        .amounts
+        .iter()
+        .filter(|(k, _)| *k != "*")
+        .filter(|(_, v)| **v != 0)
+        .count()
+}
+
+fn show_complex_compound(entry: &Entry, compound_data: &CompoundData) {
     let color = if entry.is_green() { "green" } else { "red" };
     let c_id = entry.compound_id.as_deref().unwrap_or_default();
-    if compound_data.compound_type == Complex {
-        info!(
-            "{:14} ({color:5}) ({:?} {}) [",
-            entry.key, compound_data.compound_type, c_id
-        );
-        for (jar, data) in &compound_data.amounts {
-            if *data != 0 {
-                info!("  {jar}: {data} ({})", c_id);
-            }
+    info!(
+        "{:14} ({color:5}) ({:?} {}) [",
+        entry.key, compound_data.compound_type, c_id
+    );
+    for (jar, data) in &compound_data.amounts {
+        if *data != 0 {
+            info!("  {jar}: {data} ({})", c_id);
         }
-        info!("]");
-    } else {
-        for (jar, data) in &compound_data.amounts {
-            if *data != 0 && jar != "*" {
-                let (arrow, amount) = as_arrow(entry.amount_cents);
-                info!(
-                    "{:14} ({color:5}) {} {} {} {} * (Simple {})",
-                    entry.key, jar, arrow, amount, arrow, c_id
-                );
-                break;
-            }
+    }
+    info!("]");
+}
+fn show_simple_compound(entry: &Entry, compound_data: &CompoundData) {
+    let color = if entry.is_green() { "green" } else { "red" };
+    let c_id = entry.compound_id.as_deref().unwrap_or_default();
+    for (jar, data) in &compound_data.amounts {
+        if *data != 0 && jar != "*" {
+            let (arrow, amount) = as_arrow(entry.amount_cents);
+            info!(
+                "{:14} ({color:5}) {} {} {} {} * ({:?} {})",
+                entry.key, jar, arrow, amount, arrow, compound_data.compound_type, c_id
+            );
+            break;
         }
     }
 }
