@@ -10,8 +10,8 @@ use n0_error::{AnyError, e};
 use reqwest::blocking as reqwest_b;
 use serde::{Deserialize, Serialize};
 
-use crate::ReportError;
-use crate::ReportError::*;
+use crate::errors::ReportError;
+use crate::errors::ReportError::*;
 use crate::prepare::CompoundType::{Nontrivial, Trivial};
 
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
