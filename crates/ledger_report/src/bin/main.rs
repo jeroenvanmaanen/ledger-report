@@ -1,8 +1,8 @@
 use std::env;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use ledger_report::{details, extract_jar, prepare_data, report};
-use log::info;
+use ledger_report::{DEFAULT_API_ROOT, details, extract_jar, prepare_data, report};
+use log::{debug, info};
 use n0_error::AnyError;
 
 use crate::Command::*;
@@ -45,6 +45,10 @@ enum Command {
         #[arg(short, long)]
         id_type: Option<IdType>,
 
+        /// Show related objects
+        #[arg(short, long)]
+        related: bool,
+
         id: String,
     },
 }
@@ -68,27 +72,34 @@ fn try_main() -> Result<(), AnyError> {
     info!("Ledger report\n");
 
     let command_line = CommandLine::parse_from(env::args());
-    info!("Command line arguments: [{command_line:?}]");
+    debug!("Command line arguments: [{command_line:?}]");
 
-    let api_root = command_line.api_root;
+    let api_root = (&command_line.api_root)
+        .as_deref()
+        .unwrap_or(DEFAULT_API_ROOT);
 
     match command_line.command {
         Report {
             date_prefix, jar, ..
         } => {
-            let ledger_data = prepare_data(api_root.as_deref(), &date_prefix)?;
+            let ledger_data = prepare_data(&api_root, &date_prefix)?;
             let jar = jar.as_deref().map(str::to_uppercase);
             report(&ledger_data, jar.as_deref());
         }
         ExtractJar {
             jar, date_prefix, ..
         } => {
-            let ledger_data = prepare_data(api_root.as_deref(), &date_prefix)?;
+            let ledger_data = prepare_data(&api_root, &date_prefix)?;
             let jar = jar.to_uppercase();
             extract_jar(&ledger_data, &jar);
         }
-        Details { id_type, id, .. } => {
-            details(&id, into_lib_id_type(id_type));
+        Details {
+            id_type,
+            id,
+            related,
+            ..
+        } => {
+            details(&api_root, &id, into_lib_id_type(id_type), related)?;
         }
     }
     Ok(())

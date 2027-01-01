@@ -6,6 +6,8 @@ use crate::errors::ReportError;
 use crate::errors::ReportError::*;
 use crate::prepare::{Account, Compound, Entry};
 
+pub const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
+
 pub fn get_accounts(api_root: &str) -> Result<Vec<Account>, ReportError> {
     let mut url = api_root.to_string();
     url.push_str("accounts");
@@ -29,20 +31,46 @@ pub fn get_entries(api_root: &str, date_prefix: &str) -> Result<Vec<Entry>, Repo
     Ok(entries)
 }
 
+pub fn get_entry(api_root: &str, entry_id: &str) -> Result<Entry, ReportError> {
+    let mut url = api_root.to_string();
+    url.push_str("entry/");
+    url.push_str(entry_id);
+    debug!("Entry URL: [{url}]");
+    let response = reqwest_b::get(url).map_err(|source| e!(HttpError { source }))?;
+    if !response.status().is_success() {
+        return Err(e!(HttpFailedError {
+            status: response.status()
+        }));
+    }
+    let response_text = response.text().map_err(|source| e!(HttpError { source }))?;
+    let entry: Entry =
+        match serde_json::from_str(&response_text).map_err(|source| e!(JsonError { source })) {
+            Ok(c) => c,
+            Err(e) => {
+                warn!("Could not parse JSON: [{}]", &response_text);
+                return Err(e);
+            }
+        };
+    Ok(entry)
+}
+
 pub fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportError> {
     let mut url = api_root.to_string();
     url.push_str("compound/");
     url.push_str(compound_id);
     debug!("Compound URL: [{url}]");
-    let response = reqwest_b::get(url)
-        .map_err(|source| e!(HttpError { source }))?
-        .text()
-        .map_err(|source| e!(HttpError { source }))?;
+    let response = reqwest_b::get(url).map_err(|source| e!(HttpError { source }))?;
+    if !response.status().is_success() {
+        return Err(e!(HttpFailedError {
+            status: response.status()
+        }));
+    }
+    let response_text = response.text().map_err(|source| e!(HttpError { source }))?;
     let compound: Compound =
-        match serde_json::from_str(&response).map_err(|source| e!(JsonError { source })) {
+        match serde_json::from_str(&response_text).map_err(|source| e!(JsonError { source })) {
             Ok(c) => c,
             Err(e) => {
-                warn!("Could not parse JSON: [{}]", &response);
+                warn!("Could not parse JSON: [{}]", &response_text);
                 return Err(e);
             }
         };

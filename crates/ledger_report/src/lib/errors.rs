@@ -4,5 +4,6 @@ use n0_error::stack_error;
 pub enum ReportError {
     RuntimeError { message: String },
     HttpError { source: reqwest::Error },
+    HttpFailedError { status: reqwest::StatusCode },
     JsonError { source: serde_json::Error },
 }

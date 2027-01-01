@@ -16,8 +16,6 @@ use crate::{
     prepare::CompoundType::{Nontrivial, Trivial},
 };
 
-const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
-
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
@@ -115,7 +113,7 @@ impl CompoundData {
     }
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Getters, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Compound {
     balance: HashMap<String, i32>,
@@ -126,9 +124,9 @@ pub struct Compound {
     members: HashMap<String, CompoundMember>,
 }
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Getters, Debug)]
 #[serde(rename_all = "camelCase")]
-struct CompoundMember {
+pub struct CompoundMember {
     amount_cents: i32,
     contra_jar: String,
     id: String,
@@ -169,8 +167,7 @@ impl LedgerData {
     }
 }
 
-pub fn prepare_data(api_root: Option<&str>, date_prefix: &str) -> Result<LedgerData, AnyError> {
-    let api_root = api_root.unwrap_or(DEFAULT_API_ROOT);
+pub fn prepare_data(api_root: &str, date_prefix: &str) -> Result<LedgerData, AnyError> {
     info!("Generate report: [{date_prefix}]: [{api_root}]");
 
     init_accounts(api_root)?;
