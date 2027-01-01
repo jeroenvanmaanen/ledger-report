@@ -7,18 +7,20 @@ use std::{
 use derive_getters::Getters;
 use log::{debug, info, trace, warn};
 use n0_error::{AnyError, e};
-use reqwest::blocking as reqwest_b;
 use serde::{Deserialize, Serialize};
 
-use crate::errors::ReportError;
-use crate::errors::ReportError::*;
-use crate::prepare::CompoundType::{Nontrivial, Trivial};
+use crate::{errors::ReportError, ledger_client::get_accounts};
+use crate::{errors::ReportError::*, ledger_client::get_entries};
+use crate::{
+    ledger_client::get_compound,
+    prepare::CompoundType::{Nontrivial, Trivial},
+};
 
 const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
-struct Account {
+pub struct Account {
     account: String,
     bank: String,
     depth: usize,
@@ -115,7 +117,7 @@ impl CompoundData {
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
-struct Compound {
+pub struct Compound {
     balance: HashMap<String, i32>,
     balance_matches_intention: bool,
     id: String,
@@ -184,12 +186,7 @@ pub fn prepare_data(api_root: Option<&str>, date_prefix: &str) -> Result<LedgerD
 }
 
 fn init_accounts(api_root: &str) -> Result<(), ReportError> {
-    let mut url = api_root.to_string();
-    url.push_str("accounts");
-    debug!("Accounts URL: [{url}]");
-    let response = reqwest_b::get(url).map_err(|source| e!(HttpError { source }))?;
-    let accounts: Vec<Account> =
-        serde_json::from_reader(response).map_err(|source| e!(JsonError { source }))?;
+    let accounts = get_accounts(api_root)?;
     let mut account_map = ACCOUNTS.write().map_err(|e| {
         e!(RuntimeError {
             message: format!("{e:?}")
@@ -200,21 +197,6 @@ fn init_accounts(api_root: &str) -> Result<(), ReportError> {
         account_map.insert(account.account.clone(), account.clone());
     }
     Ok(())
-}
-
-fn get_entries(api_root: &str, date_prefix: &str) -> Result<Vec<Entry>, ReportError> {
-    let mut url = api_root.to_string();
-    url.push_str("entries/date-prefix?datePrefix=");
-    url.push_str(date_prefix);
-    debug!("EntriesURL: [{url}]");
-    let client = reqwest_b::Client::new();
-    let response = client
-        .post(url)
-        .send()
-        .map_err(|source| e!(HttpError { source }))?;
-    let entries: Vec<Entry> =
-        serde_json::from_reader(response).map_err(|source| e!(JsonError { source }))?;
-    Ok(entries)
 }
 
 fn account_depth(account_number: &str) -> Option<usize> {
@@ -367,26 +349,6 @@ fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), Re
         };
     }
     Ok(())
-}
-
-fn get_compound(api_root: &str, compound_id: &str) -> Result<Compound, ReportError> {
-    let mut url = api_root.to_string();
-    url.push_str("compound/");
-    url.push_str(compound_id);
-    debug!("Compound URL: [{url}]");
-    let response = reqwest_b::get(url)
-        .map_err(|source| e!(HttpError { source }))?
-        .text()
-        .map_err(|source| e!(HttpError { source }))?;
-    let compound: Compound =
-        match serde_json::from_str(&response).map_err(|source| e!(JsonError { source })) {
-            Ok(c) => c,
-            Err(e) => {
-                warn!("Could not parse JSON: [{}]", &response);
-                return Err(e);
-            }
-        };
-    Ok(compound)
 }
 
 pub fn jar_count(compound_data: &CompoundData) -> usize {
