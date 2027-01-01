@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use log::{debug, info};
 
-use crate::prepare::{CompoundData, Entry, LedgerData, jar_count};
+use crate::prepare::{CompoundData, Entry, LedgerData, jar_count, jar_label};
 
 pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
     info!("\n");
-    info!("Extract payment entries");
+    let jar_label = jar_label(jar).unwrap_or(jar.to_owned());
+    info!("Extract payment entries for jar: [{jar_label}]");
     let compound_map = &ledger_data.compound_map;
     let first_in_compound = &ledger_data.first_in_compound;
     let compound_entries = &ledger_data.compound_entries;

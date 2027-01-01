@@ -29,6 +29,9 @@ pub struct Account {
 static ACCOUNTS: RwLock<LazyLock<HashMap<String, Account>>> =
     RwLock::new(LazyLock::new(|| HashMap::new()));
 
+static JARS: RwLock<LazyLock<HashMap<String, Account>>> =
+    RwLock::new(LazyLock::new(|| HashMap::new()));
+
 impl Display for Account {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_fmt(format_args!("[Account: {}: {}]", self.key, self.label))
@@ -189,9 +192,15 @@ fn init_accounts(api_root: &str) -> Result<(), ReportError> {
             message: format!("{e:?}")
         })
     })?;
+    let mut jars_map = JARS.write().map_err(|e| {
+        e!(RuntimeError {
+            message: format!("{e:?}")
+        })
+    })?;
     for account in &accounts {
         debug!("{account}");
         account_map.insert(account.account.clone(), account.clone());
+        jars_map.insert(account.key.clone(), account.clone());
     }
     Ok(())
 }
@@ -207,6 +216,14 @@ fn account_depth(account_number: &str) -> Option<usize> {
 fn account_jar(account_number: &str) -> Option<String> {
     if let Ok(account) = ACCOUNTS.read() {
         account.get(account_number).map(|a| a.key.clone())
+    } else {
+        None
+    }
+}
+
+pub fn jar_label(jar: &str) -> Option<String> {
+    if let Ok(jars) = JARS.read() {
+        jars.get(jar).map(|a| a.label.clone())
     } else {
         None
     }
