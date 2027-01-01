@@ -88,17 +88,27 @@ impl Display for Entry {
     }
 }
 
-#[derive(Default, PartialEq, Debug)]
+#[derive(PartialEq, Debug)]
 enum CompoundType {
-    #[default]
     Trivial,
     Nontrivial,
 }
 
-#[derive(Default)]
 struct CompoundData {
+    compound_id: String,
     compound_type: CompoundType,
     amounts: HashMap<String, i32>,
+}
+
+impl CompoundData {
+    fn new(compound_id: &str) -> Self {
+        let compound_id = compound_id.to_owned();
+        CompoundData {
+            compound_id,
+            compound_type: Trivial,
+            amounts: HashMap::new(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -124,10 +134,7 @@ struct CompoundMember {
 
 impl From<&Compound> for CompoundData {
     fn from(value: &Compound) -> Self {
-        let mut compound_data = CompoundData {
-            compound_type: Trivial,
-            amounts: HashMap::new(),
-        };
+        let mut compound_data = CompoundData::new(&value.id);
         for (jar, amount) in &value.balance {
             update_amount(&value.id, &mut compound_data, jar, *amount);
         }
@@ -266,7 +273,7 @@ fn update_amounts(entry: &Entry, compound_map: &mut HashMap<String, CompoundData
             update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
             data.compound_type = Nontrivial;
         } else {
-            let mut data = CompoundData::default();
+            let mut data = CompoundData::new(c_id);
             update_amount(c_id, &mut data, &entry.jar, entry.amount_cents);
             update_amount(c_id, &mut data, &entry.contra_jar, -entry.amount_cents);
             compound_map.insert(c_id.clone(), data);
@@ -330,12 +337,17 @@ fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), Re
                 let acc_jar = account_jar(&entry.account).unwrap_or("".to_owned());
                 let c_type = &compound_data.compound_type;
                 if *c_type == CompoundType::Trivial {
-                    debug!("{}: {}: {:?}", entry.key, compound_id, c_type,);
-                    entry.jar != acc_jar
-                } else {
+                    debug!(
+                        "{}: {}: {:?}: {} =?= {}",
+                        entry.key, compound_id, c_type, entry.jar, acc_jar
+                    );
+                    entry.intended_jar != entry.jar || entry.jar != acc_jar
+                } else if entry.balance_matches_intention {
                     let jar_count = jar_count(compound_data);
-                    debug!("{}: {}: {}", entry.key, compound_id, jar_count,);
+                    debug!("{}: {}: {}", entry.key, compound_id, jar_count);
                     jar_count != 1
+                } else {
+                    false
                 }
             } else {
                 debug!("{}: {}", entry.key, compound_id);
@@ -344,7 +356,11 @@ fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), Re
             if incomplete {
                 warn!("Possibly incomplete: {}: {}", entry.key, compound_id);
                 let compound = get_compound(api_root, compound_id)?;
-                compound_map.insert(compound_id.to_owned(), (&compound).into());
+                let compound_data: CompoundData = (&compound).into();
+                for (jar, amount) in compound_data.amounts.iter() {
+                    debug!("  {}: {} ({})", jar, amount, compound_id);
+                }
+                compound_map.insert(compound_id.to_owned(), compound_data);
             }
         };
     }
@@ -457,6 +473,94 @@ fn as_arrow(amount: i32) -> (&'static str, u32) {
     } else {
         ("->", -amount as u32)
     }
+}
+
+pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
+    info!("\n");
+    info!("Extract payment entries");
+    let compound_map = &ledger_data.compound_map;
+    let first_in_compound = &ledger_data.first_in_compound;
+    let compound_entries = &ledger_data.compound_entries;
+    let entry_map = &ledger_data.entry_map;
+    for entry in &ledger_data.raw_entries {
+        debug!("Entry: {}", entry.key);
+        if entry.is_hidden() {
+            debug!("Hidden: {}", entry.key);
+            continue;
+        }
+        if entry.compound_id.is_some() && !first_in_compound.contains(&entry.id) {
+            debug!("Trailing: {}", entry.key);
+            continue;
+        }
+        if let Some(compound_data) = entry.compound_id.as_ref().and_then(|c| compound_map.get(c)) {
+            if !belongs_to_jar(jar, entry, compound_data) || jar_count(compound_data) > 1 {
+                let jars = list_keys(&compound_data.amounts);
+                debug!(
+                    "Wrong jar: {}: [{}]: ({})",
+                    entry.key, jars, compound_data.compound_id
+                );
+                continue;
+            }
+            let empty = vec![];
+            for entry_id in compound_entries
+                .get(&compound_data.compound_id)
+                .unwrap_or(&empty)
+            {
+                if let Some(entry) = entry_map.get(entry_id) {
+                    show_extracted_entry(entry, None);
+                }
+            }
+        } else {
+            show_extracted_entry(entry, Some(jar));
+        }
+    }
+}
+
+fn belongs_to_jar(jar: &str, entry: &Entry, compound_data: &CompoundData) -> bool {
+    entry.intended_jar == jar
+        || compound_data
+            .amounts
+            .get(jar)
+            .map(|a| *a != 0)
+            .unwrap_or(false)
+}
+
+fn show_extracted_entry(entry: &Entry, jar: Option<&str>) {
+    if entry.is_green() && jar.map(|j| entry.jar == j).unwrap_or(true) && entry.contra_jar == "*" {
+        // info!("{entry}");
+        let formatted = format_amount(entry.amount_cents);
+        let t_desc = truncate(&entry.description, 20);
+        let t_remarks = truncate(&entry.remarks, 85);
+        info!(
+            "{:13} {:>10} {:22} {:20} {:85}",
+            entry.key, formatted, entry.contra_account, t_desc, t_remarks
+        );
+    } else {
+        debug!(
+            "Wrong jars: [{:?}] [{}] [{}]",
+            jar, entry.jar, entry.contra_jar
+        );
+    }
+}
+
+fn truncate(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        None => s,
+        Some((i, _)) => &s[..i],
+    }
+}
+
+fn format_amount(amount: i32) -> String {
+    let abs = amount.abs();
+    let sign = if amount < 0 { "-" } else { "" };
+    let units = abs / 100;
+    let cents = abs % 100;
+    format!("{sign}{units},{cents:02}")
+}
+
+fn list_keys<V>(map: &HashMap<String, V>) -> String {
+    let keys = map.keys().map(|s| s.as_ref()).collect::<Vec<&str>>();
+    keys.join(" ")
 }
 
 #[stack_error(derive, add_meta, std_sources)]

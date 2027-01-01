@@ -1,11 +1,11 @@
 use std::env;
 
 use clap::Parser;
-use ledger_report::{prepare_data, report};
+use ledger_report::{extract_jar, prepare_data, report};
 use log::info;
 use n0_error::AnyError;
 
-use crate::Command::Report;
+use crate::Command::{ExtractJar, Report};
 
 /// Generate reports from ledger data
 #[derive(Parser, Debug)]
@@ -19,6 +19,19 @@ enum Command {
         /// Report for one Jar only
         #[arg(short, long)]
         jar: Option<String>,
+
+        /// YYYY or YYYY-MM
+        date_prefix: String,
+    },
+
+    /// Extract all payment entries for a Jar in the given time-frame
+    ExtractJar {
+        /// The root URL for the Ledger API
+        #[arg(short, long)]
+        api_root: Option<String>,
+
+        /// Jar to extract for
+        jar: String,
 
         /// YYYY or YYYY-MM
         date_prefix: String,
@@ -46,7 +59,18 @@ fn try_main() -> Result<(), AnyError> {
             ..
         } => {
             let ledger_data = prepare_data(api_root.as_deref(), &date_prefix)?;
+            let jar = jar.as_deref().map(str::to_uppercase);
             report(&ledger_data, jar.as_deref());
+        }
+        ExtractJar {
+            api_root,
+            jar,
+            date_prefix,
+            ..
+        } => {
+            let ledger_data = prepare_data(api_root.as_deref(), &date_prefix)?;
+            let jar = jar.to_uppercase();
+            extract_jar(&ledger_data, &jar);
         }
     }
     Ok(())
