@@ -4,7 +4,7 @@ use log::{debug, info};
 
 use crate::{
     details_of_compound,
-    ledger_client::get_compound,
+    ledger_client::{get_compound, get_entry},
     prepare::{CompoundData, Entry, LedgerData, jar_count, jar_label},
     rules::Treatment::{self, Other},
 };
@@ -16,7 +16,6 @@ pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
     let compound_map = &ledger_data.compound_map;
     let first_in_compound = &ledger_data.first_in_compound;
     let compound_entries = &ledger_data.compound_entries;
-    let entry_map = &ledger_data.entry_map;
     let mut treatment_map = HashMap::<String, Treatment>::new();
     for entry in &ledger_data.raw_entries {
         debug!("Entry: {}", entry.key());
@@ -43,7 +42,7 @@ pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
             }
             let empty = vec![];
             for entry_id in compound_entries.get(compound_id).unwrap_or(&empty) {
-                if let Some(entry) = entry_map.get(entry_id) {
+                if let Ok(entry) = get_entry(entry_id) {
                     let treatment = if let Some(t) = treatment_map.get(compound_id) {
                         t.clone()
                     } else {
@@ -55,7 +54,7 @@ pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
                         treatment_map.insert(compound_id.clone(), t.clone());
                         t
                     };
-                    show_extracted_entry(entry, None, treatment);
+                    show_extracted_entry(&entry, None, treatment);
                 }
             }
         } else {

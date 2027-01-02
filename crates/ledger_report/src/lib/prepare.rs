@@ -9,7 +9,10 @@ use log::{debug, info, trace, warn};
 use n0_error::{AnyError, e};
 use serde::{Deserialize, Serialize};
 
-use crate::{errors::ReportError, ledger_client::get_accounts};
+use crate::{
+    errors::ReportError,
+    ledger_client::{get_accounts, get_entry},
+};
 use crate::{errors::ReportError::*, ledger_client::get_entries};
 use crate::{
     ledger_client::get_compound,
@@ -152,7 +155,6 @@ impl From<&Compound> for CompoundData {
 
 pub struct LedgerData {
     pub(crate) raw_entries: Vec<Entry>,
-    pub(crate) entry_map: HashMap<String, Entry>,
     pub(crate) compound_entries: HashMap<String, Vec<String>>,
     pub(crate) first_in_compound: HashSet<String>,
     pub(crate) compound_map: HashMap<String, CompoundData>,
@@ -162,7 +164,6 @@ impl LedgerData {
     fn new(raw_entries: Vec<Entry>) -> Self {
         LedgerData {
             raw_entries,
-            entry_map: HashMap::new(),
             compound_entries: HashMap::new(),
             first_in_compound: HashSet::new(),
             compound_map: HashMap::new(),
@@ -230,7 +231,6 @@ pub fn jar_label(jar: &str) -> Option<String> {
 }
 
 fn prepare_compound_entries(ledger_data: &mut LedgerData) {
-    let entry_map = &mut ledger_data.entry_map;
     let compound_entries = &mut ledger_data.compound_entries;
     let first_in_compound = &mut ledger_data.first_in_compound;
     for entry in &ledger_data.raw_entries {
@@ -239,7 +239,6 @@ fn prepare_compound_entries(ledger_data: &mut LedgerData) {
         }
         debug!("{entry}");
         let entry_id = &entry.id;
-        entry_map.insert(entry_id.clone(), entry.clone());
         if let Some(compound_id) = &entry.compound_id {
             if let Some(value) = compound_entries.get_mut(compound_id) {
                 trace!("Add to compound: {compound_id}: {entry_id}");
@@ -302,12 +301,11 @@ fn warn_incorrect(entry: &Entry, ledger_data: &LedgerData) {
         return;
     }
     let compound_entries = &ledger_data.compound_entries;
-    let entry_map = &ledger_data.entry_map;
     if let Some(compound_id) = &entry.compound_id {
         if let Some(list) = compound_entries.get(compound_id) {
             warn!("Not correctly mapped to jar*: [");
             for part in list {
-                if let Some(entry) = &entry_map.get(part) {
+                if let Ok(entry) = get_entry(part) {
                     warn!("  {entry}");
                 }
             }

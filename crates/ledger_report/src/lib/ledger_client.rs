@@ -1,5 +1,6 @@
 use std::sync::{LazyLock, RwLock};
 
+use chashmap::CHashMap;
 use log::{debug, warn};
 use n0_error::e;
 use reqwest::blocking as reqwest_b;
@@ -12,6 +13,9 @@ const DEFAULT_API_ROOT: &str = "http://ledger.local.sollunae.net:30021/api/";
 
 static API_ROOT: RwLock<LazyLock<String>> =
     RwLock::new(LazyLock::new(|| DEFAULT_API_ROOT.to_owned()));
+
+static ENTRY_CACHE: LazyLock<CHashMap<String, Entry>> = LazyLock::new(|| CHashMap::new());
+static COMPOUND_CACHE: LazyLock<CHashMap<String, Compound>> = LazyLock::new(|| CHashMap::new());
 
 pub fn update_api_root(api_root: Option<&str>) {
     if let Some(api_root) = api_root {
@@ -50,10 +54,16 @@ pub fn get_entries(date_prefix: &str) -> Result<Vec<Entry>, ReportError> {
         .map_err(|source| e!(HttpError { source }))?;
     let entries: Vec<Entry> =
         serde_json::from_reader(response).map_err(|source| e!(JsonError { source }))?;
+    for entry in &entries {
+        ENTRY_CACHE.insert(entry.id().clone(), entry.clone());
+    }
     Ok(entries)
 }
 
 pub fn get_entry(entry_id: &str) -> Result<Entry, ReportError> {
+    if let Some(entry) = ENTRY_CACHE.get(entry_id) {
+        return Ok(entry.clone());
+    }
     let mut url = api_root();
     url.push_str("entry/");
     url.push_str(entry_id);
@@ -73,10 +83,14 @@ pub fn get_entry(entry_id: &str) -> Result<Entry, ReportError> {
                 return Err(e);
             }
         };
+    ENTRY_CACHE.insert(entry.id().clone(), entry.clone());
     Ok(entry)
 }
 
 pub fn get_compound(compound_id: &str) -> Result<Compound, ReportError> {
+    if let Some(compound) = COMPOUND_CACHE.get(compound_id) {
+        return Ok(compound.clone());
+    }
     let mut url = api_root();
     url.push_str("compound/");
     url.push_str(compound_id);
@@ -96,5 +110,6 @@ pub fn get_compound(compound_id: &str) -> Result<Compound, ReportError> {
                 return Err(e);
             }
         };
+    COMPOUND_CACHE.insert(compound_id.to_owned(), compound.clone());
     Ok(compound)
 }

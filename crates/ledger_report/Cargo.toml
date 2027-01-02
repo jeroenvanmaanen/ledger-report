@@ -16,6 +16,7 @@ required-features = ["build-binary"]
 build-binary = ["clap"]
 
 [dependencies]
+chashmap.workspace = true
 clap = { workspace = true, features = ["derive"], optional = true }
 derive-getters.workspace = true
 env_logger.workspace = true
