@@ -116,7 +116,7 @@ impl CompoundData {
     }
 }
 
-#[derive(Serialize, Deserialize, Getters, Debug)]
+#[derive(Serialize, Deserialize, Getters, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Compound {
     balance: HashMap<String, i32>,
@@ -127,7 +127,7 @@ pub struct Compound {
     members: HashMap<String, CompoundMember>,
 }
 
-#[derive(Serialize, Deserialize, Getters, Debug)]
+#[derive(Serialize, Deserialize, Getters, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct CompoundMember {
     amount_cents: i32,
@@ -170,23 +170,23 @@ impl LedgerData {
     }
 }
 
-pub fn prepare_data(api_root: &str, date_prefix: &str) -> Result<LedgerData, AnyError> {
-    info!("Generate report: [{date_prefix}]: [{api_root}]");
+pub fn prepare_data(date_prefix: &str) -> Result<LedgerData, AnyError> {
+    info!("Generate report: [{date_prefix}]");
 
-    init_accounts(api_root)?;
+    init_accounts()?;
 
-    let raw_entries = get_entries(api_root, date_prefix)?;
+    let raw_entries = get_entries(date_prefix)?;
     let mut ledger_data = LedgerData::new(raw_entries);
 
     prepare_compound_entries(&mut ledger_data);
     prepare_compound_map(&mut ledger_data);
-    fix_incomplete(&mut ledger_data, api_root)?;
+    fix_incomplete(&mut ledger_data)?;
 
     Ok(ledger_data)
 }
 
-fn init_accounts(api_root: &str) -> Result<(), ReportError> {
-    let accounts = get_accounts(api_root)?;
+fn init_accounts() -> Result<(), ReportError> {
+    let accounts = get_accounts()?;
     let mut account_map = ACCOUNTS.write().map_err(|e| {
         e!(RuntimeError {
             message: format!("{e:?}")
@@ -320,7 +320,7 @@ fn warn_incorrect(entry: &Entry, ledger_data: &LedgerData) {
     warn!("]");
 }
 
-fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), ReportError> {
+fn fix_incomplete(ledger_data: &mut LedgerData) -> Result<(), ReportError> {
     let compound_map = &mut ledger_data.compound_map;
     let first_in_compound = &ledger_data.first_in_compound;
     for entry in &ledger_data.raw_entries {
@@ -353,7 +353,7 @@ fn fix_incomplete(ledger_data: &mut LedgerData, api_root: &str) -> Result<(), Re
             };
             if incomplete {
                 warn!("Possibly incomplete: {}: {}", entry.key, compound_id);
-                let compound = get_compound(api_root, compound_id)?;
+                let compound = get_compound(compound_id)?;
                 let compound_data: CompoundData = (&compound).into();
                 for (jar, amount) in compound_data.amounts.iter() {
                     debug!("  {}: {} ({})", jar, amount, compound_id);

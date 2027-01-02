@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use derive_getters::Getters;
 use log::{debug, warn};
 use n0_error::e;
 use serde::Serialize;
@@ -6,6 +9,10 @@ use crate::{
     errors::ReportError::{self, JsonError},
     ledger_client::{get_compound, get_entries, get_entry},
     prepare::{Compound, Entry},
+    rules::{
+        Treatment::{self, Other},
+        apply_rules,
+    },
 };
 
 #[derive(Debug)]
@@ -15,12 +22,15 @@ pub enum IdType {
     CompoundId,
 }
 
-pub fn details(
-    api_root: &str,
-    id: &str,
-    id_type: IdType,
-    related: bool,
-) -> Result<(), ReportError> {
+#[derive(Serialize, Getters, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct Details {
+    compound: Compound,
+    entries: HashMap<String, Entry>,
+    treatment: Treatment,
+}
+
+pub fn details(id: &str, id_type: IdType, related: bool) -> Result<(), ReportError> {
     debug!("Get details for entry: [{id}] ({:?})", id_type);
     match id_type {
         IdType::EntryKey => {
@@ -29,31 +39,31 @@ pub fn details(
             } else {
                 id
             };
-            let entries = get_entries(api_root, date)?;
+            let entries = get_entries(date)?;
             for entry in entries {
                 if entry.key() == id {
-                    details_of_entry(api_root, &entry, related)?;
+                    show_details_of_entry(&entry, related)?;
                     break;
                 }
             }
         }
         IdType::EntryId => {
-            let entry = get_entry(api_root, id)?;
-            details_of_entry(api_root, &entry, related)?;
+            let entry = get_entry(id)?;
+            show_details_of_entry(&entry, related)?;
         }
         IdType::CompoundId => {
-            let compound = get_compound(api_root, id)?;
-            details_of_compound(api_root, &compound, related)?;
+            let compound = get_compound(id)?;
+            show_details_of_compound(&compound, related)?;
         }
     };
     Ok(())
 }
 
-fn details_of_entry(api_root: &str, entry: &Entry, related: bool) -> Result<(), ReportError> {
+fn show_details_of_entry(entry: &Entry, related: bool) -> Result<(), ReportError> {
     if let Some(compound_id) = entry.compound_id()
         && related
     {
-        if let Err(e) = details(api_root, compound_id, IdType::CompoundId, true) {
+        if let Err(e) = details(compound_id, IdType::CompoundId, true) {
             warn!("Error while showing details of [{compound_id}]: [{e}]");
         } else {
             return Ok(());
@@ -62,20 +72,26 @@ fn details_of_entry(api_root: &str, entry: &Entry, related: bool) -> Result<(), 
     print_as_json(entry)
 }
 
-fn details_of_compound(
-    api_root: &str,
-    compound: &Compound,
-    related: bool,
-) -> Result<(), ReportError> {
-    print_as_json(compound)?;
-    if !related {
-        return Ok(());
+fn show_details_of_compound(compound: &Compound, related: bool) -> Result<(), ReportError> {
+    if related {
+        match details_of_compound(compound) {
+            Ok(details) => {
+                if let Err(e) = print_as_json(&details) {
+                    warn!(
+                        "Error serializing details of compound: [{}]: [{e}]",
+                        compound.id()
+                    );
+                } else {
+                    return Ok(());
+                }
+            }
+            Err(e) => warn!(
+                "Error fetching details of compound: [{}]: [{e}]",
+                compound.id()
+            ),
+        }
     }
-    for member in compound.members().values() {
-        let entry_id = member.id();
-        details(api_root, entry_id, IdType::EntryId, false)?;
-    }
-    Ok(())
+    print_as_json(compound)
 }
 
 fn print_as_json<S: Serialize>(serializable: &S) -> Result<(), ReportError> {
@@ -83,4 +99,23 @@ fn print_as_json<S: Serialize>(serializable: &S) -> Result<(), ReportError> {
         serde_json::to_string_pretty(&serializable).map_err(|source| e!(JsonError { source }))?;
     println!("{pretty}");
     Ok(())
+}
+
+pub fn details_of_compound(compound: &Compound) -> Result<Details, ReportError> {
+    debug!("Load details of compound: [{}]", compound.id());
+    let compound = compound.clone();
+    let mut entries = HashMap::new();
+    for member in compound.members().values() {
+        let entry_id = member.id();
+        let entry = get_entry(entry_id)?;
+        entries.insert(entry_id.to_owned(), entry);
+    }
+    let mut compound_details = Details {
+        compound,
+        entries,
+        treatment: Other,
+    };
+    let treatment = apply_rules(&compound_details)?;
+    compound_details.treatment = treatment;
+    Ok(compound_details)
 }

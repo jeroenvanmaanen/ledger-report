@@ -2,7 +2,12 @@ use std::collections::HashMap;
 
 use log::{debug, info};
 
-use crate::prepare::{CompoundData, Entry, LedgerData, jar_count, jar_label};
+use crate::{
+    details_of_compound,
+    ledger_client::get_compound,
+    prepare::{CompoundData, Entry, LedgerData, jar_count, jar_label},
+    rules::Treatment::{self, Other},
+};
 
 pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
     info!("\n");
@@ -12,6 +17,7 @@ pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
     let first_in_compound = &ledger_data.first_in_compound;
     let compound_entries = &ledger_data.compound_entries;
     let entry_map = &ledger_data.entry_map;
+    let mut treatment_map = HashMap::<String, Treatment>::new();
     for entry in &ledger_data.raw_entries {
         debug!("Entry: {}", entry.key());
         if entry.is_hidden() {
@@ -27,24 +33,33 @@ pub fn extract_jar(ledger_data: &LedgerData, jar: &str) {
             .as_ref()
             .and_then(|c| compound_map.get(c))
         {
+            let compound_id = compound_data.compound_id();
             if !belongs_to_jar(jar, entry, compound_data) || jar_count(compound_data) > 1 {
                 let jars = list_keys(&compound_data.amounts());
                 let key = entry.key();
-                let c_id = compound_data.compound_id();
+                let c_id = compound_id;
                 debug!("Wrong jar: {key}: [{jars}]: ({c_id})");
                 continue;
             }
             let empty = vec![];
-            for entry_id in compound_entries
-                .get(compound_data.compound_id())
-                .unwrap_or(&empty)
-            {
+            for entry_id in compound_entries.get(compound_id).unwrap_or(&empty) {
                 if let Some(entry) = entry_map.get(entry_id) {
-                    show_extracted_entry(entry, None);
+                    let treatment = if let Some(t) = treatment_map.get(compound_id) {
+                        t.clone()
+                    } else {
+                        let t = get_compound(compound_id)
+                            .ok()
+                            .and_then(|compound| details_of_compound(&compound).ok())
+                            .map(|details| details.treatment().clone())
+                            .unwrap_or(Other);
+                        treatment_map.insert(compound_id.clone(), t.clone());
+                        t
+                    };
+                    show_extracted_entry(entry, None, treatment);
                 }
             }
         } else {
-            show_extracted_entry(entry, Some(jar));
+            show_extracted_entry(entry, Some(jar), Other);
         }
     }
 }
@@ -58,17 +73,20 @@ fn belongs_to_jar(jar: &str, entry: &Entry, compound_data: &CompoundData) -> boo
             .unwrap_or(false)
 }
 
-fn show_extracted_entry(entry: &Entry, jar: Option<&str>) {
+fn show_extracted_entry(entry: &Entry, jar: Option<&str>, treatment: Treatment) {
     if entry.is_green()
         && jar.map(|j| entry.jar() == j).unwrap_or(true)
         && entry.contra_jar() == "*"
     {
         let key = entry.key();
+        let treatment = format!("{treatment}");
         let formatted = format_amount(*entry.amount_cents());
         let contra_account = entry.contra_account();
         let t_desc = truncate(entry.description(), 30);
-        let t_remarks = truncate(entry.remarks(), 120);
-        println!("{key:14} {formatted:>10} {contra_account:22} {t_desc:30} {t_remarks:120}");
+        let t_remarks = truncate(entry.remarks(), 105);
+        println!(
+            "{key:14} {treatment:10} {formatted:>10} {contra_account:22} {t_desc:30} {t_remarks:105}"
+        );
     } else {
         let entry_jar = entry.jar();
         let contra_jar = entry.contra_jar();

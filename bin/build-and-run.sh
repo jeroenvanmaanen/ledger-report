@@ -21,6 +21,7 @@ then
   RUST_LOG=trace
   shift
 fi
+RUST_LOG="${RUST_LOG},reqwest=warn"
 
 export RUST_LOG
 export RUST_BACKTRACE=1
